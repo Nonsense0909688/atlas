@@ -74,21 +74,25 @@ def bootstrap_ci(
 
 def reliability_summary(results_by_case: dict[str, list[bool]], scores: list[float]) -> dict:
     """Build reliability dict from per-case pass/fail and overall scores."""
-    per_case_success = [sum(lst) for lst in results_by_case.values()]
-    n = max((len(v) for v in results_by_case.values()), default=0)
+    cases = [(sum(runs), len(runs)) for runs in results_by_case.values() if runs]
+    if not cases:
+        return {"pass_rate": None, "pass_rate_ci": None, "overall": None, "overall_ci": None}
+
     out: dict[str, Any] = {}
-    if n >= 1:
-        for k in (1, 3, 5, 10):
-            if k <= n:
-                out[f"pass_at_{k}"] = pass_at_k(per_case_success, n, k)
-                out[f"pass_pow_{k}"] = pass_pow_k(per_case_success, n, k)
-    successes = sum(per_case_success)
-    total = sum(len(v) for v in results_by_case.values())
+    for k in (1, 3, 5, 10):
+        # Provider failures can leave different numbers of valid attempts per case.
+        eligible = [(c, n) for c, n in cases if n >= k]
+        if not eligible:
+            break
+        out[f"pass_at_{k}"] = sum(pass_at_k([c], n, k) for c, n in eligible) / len(eligible)
+        out[f"pass_pow_{k}"] = sum(pass_pow_k([c], n, k) for c, n in eligible) / len(eligible)
+
+    successes = sum(c for c, _ in cases)
+    total = sum(n for _, n in cases)
     lo, hi = wilson_interval(successes, total)
-    out["pass_rate"] = successes / total if total else 0.0
+    out["pass_rate"] = successes / total
     out["pass_rate_ci"] = [lo, hi]
     mean, blo, bhi = bootstrap_ci(scores)
     out["overall"] = mean
     out["overall_ci"] = [blo, bhi]
     return out
-

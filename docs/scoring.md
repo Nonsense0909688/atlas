@@ -48,3 +48,16 @@ total) are tracked per case and aggregated in the report.
 `summary.reliability` reports unbiased `pass@k` / `pass^k`, a Wilson CI
 for pass rate, and a bootstrap CI for overall. With `--retries 5`,
 `pass@3` etc. appear in the JSON report.
+
+Provider errors remain in the results and the terminal error count.
+`summary.error_rate` is the fraction of all attempts that errored.
+These attempts still count against tool-call consistency, but do not
+contribute to reliability or score averages.
+
+- Pass rate and confidence intervals pool all scored attempts.
+- For each `k`, average the per-case probabilities over cases with at
+  least `k` scored attempts, using each case's own sample size. For
+  example, two successes and a timeout contribute 1 to `pass@1` and
+  `pass^1`, but cannot contribute to `pass@3` or `pass^3`.
+- Omit a given `k` if no case qualifies. If every attempt errors, the
+  reliability estimates and their intervals are `null`.

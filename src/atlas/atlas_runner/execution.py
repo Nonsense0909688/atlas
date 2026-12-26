@@ -18,7 +18,7 @@ from atlas.evaluator.perturbations import (
 )
 from atlas.evaluator.reliability import reliability_summary
 from atlas.evaluator.scaling import scale_tools
-from atlas.evaluator.scoring import aggregate_scores, compute_consistency, score_case
+from atlas.evaluator.scoring import _is_error, aggregate_scores, compute_consistency, score_case
 from atlas.evaluator.validation import validate_structure
 from atlas.exceptions import ConfigError, ProviderError
 from atlas.models import (
@@ -390,12 +390,13 @@ def execute_run(args: argparse.Namespace, reporter=None) -> tuple[dict, list[Eva
                 print(f"  {status} overall={result.scores.overall:.2f}{rep}")
 
     summary = aggregate_scores(all_results)
-    # Reliability: pass@k / pass^k and confidence intervals.
-    results_by_case = {
-        case_id: [result.passed for result in runs]
-        for case_id, runs in per_case_runs.items()
-    }
-    overall_scores = [result.scores.overall for result in all_results]
+    # Keep provider failures in the report and consistency, but out of model quality.
+    results_by_case: dict[str, list[bool]] = {}
+    overall_scores = []
+    for result in all_results:
+        if not _is_error(result):
+            results_by_case.setdefault(result.case_id, []).append(result.passed)
+            overall_scores.append(result.scores.overall)
     reliability = reliability_summary(results_by_case, overall_scores)
     summary["reliability"] = reliability
     for key, value in reliability.items():
