@@ -482,6 +482,7 @@ def aggregate_scores(results: list[EvalResult]) -> dict:
         "count": len(results),
         "scored": len(scored),
         "errors": n_errors,
+        "error_rate": n_errors / len(results),
         "passed": n_passed,
         "failed": len(scored) - n_passed,
         "overall": (sum(r.scores.overall for r in scored) / len(scored)) if scored else None,
