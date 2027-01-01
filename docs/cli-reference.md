@@ -23,7 +23,7 @@ atlas run [-m MODEL] [--provider PROVIDER] [selection] [generation]
 | Flag | Default | Meaning |
 |---|---|---|
 | `-m, --model` | `$ATLAS_MODEL` | Model ID, e.g. `qwen3.5:2b` |
-| `--provider` | `ollama` | `ollama openai anthropic gemini openrouter lmstudio vllm llama-cpp openai-compatible dummy` |
+| `--provider` | `ollama` | `ollama openai anthropic gemini openrouter cheaper-inference freeai lmstudio vllm llama-cpp openai-compatible dummy` |
 | `--suite` | builtin (32) | Custom suite JSON, or `full` for all 264 cases |
 | `--case` | — | Run one case ID only |
 | `--category` | — | Run one category only |

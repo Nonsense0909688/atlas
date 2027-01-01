@@ -1,4 +1,4 @@
-"""OpenAI-compatible provider: OpenAI, OpenRouter, vLLM, llama.cpp, LM Studio."""
+"""OpenAI-compatible chat providers for local and hosted models."""
 
 from __future__ import annotations
 
@@ -6,11 +6,12 @@ import json
 import logging
 import os
 import time
+from abc import abstractmethod
 from typing import Any
 
 import requests
 
-from atlas.exceptions import ProviderError, ProviderTimeoutError, ProviderUnavailableError
+from atlas.exceptions import ConfigError, ProviderError, ProviderTimeoutError, ProviderUnavailableError
 from atlas.models import ModelConfig, ToolDefinition
 from atlas.providers.base import BaseProvider, ChatResponse
 
@@ -52,6 +53,10 @@ class OpenAICompatibleProvider(BaseProvider):
         messages = [{"role": "user", "content": input}]
         return self.chat_messages(model, messages, tools=tools)
 
+    def _post_chat(self, payload: dict, timeout: int) -> requests.Response:
+        return requests.post(f"{self.base_url}/chat/completions", json=payload,
+                             headers=self._headers(), timeout=timeout)
+
     def chat_messages(self, model: ModelConfig, messages: list[dict],
                       tools: list[ToolDefinition] | None = None) -> ChatResponse:
         payload: dict[str, Any] = {
@@ -67,8 +72,7 @@ class OpenAICompatibleProvider(BaseProvider):
             ]
         t0 = time.monotonic()
         try:
-            resp = requests.post(f"{self.base_url}/chat/completions", json=payload,
-                                 headers=self._headers(), timeout=model.timeout)
+            resp = self._post_chat(payload, model.timeout)
             resp.raise_for_status()
             data = resp.json()
         except requests.exceptions.Timeout as e:
@@ -126,6 +130,107 @@ class OpenRouterProvider(OpenAICompatibleProvider):
     def __init__(self, api_key: str | None = None, timeout: int = 120) -> None:
         super().__init__(base_url="https://openrouter.ai/api/v1", api_key=api_key or os.environ.get("OPENROUTER_API_KEY"), timeout=timeout,
                          extra_headers={"HTTP-Referer": "https://github.com/atlas", "X-Title": "Atlas"})
+
+
+class _ToolGateway(OpenAICompatibleProvider):
+    """Hosted benchmarks with a fixed endpoint and a provider-specific key."""
+
+    endpoint: str
+    key_env: str
+    model_filters: dict[str, str] | None = None
+    chat_headers: dict[str, str] | None = None
+
+    def __init__(self, api_key: str | None = None, timeout: int = 120) -> None:
+        # Reject missing credentials before the generic adapter can fall back
+        # to an unrelated OpenAI or OpenRouter key.
+        key = (api_key if api_key is not None else os.getenv(self.key_env, "")).strip()
+        if not key or not key.isascii() or not key.isprintable() or " " in key:
+            raise ConfigError(f"Set {self.key_env} or pass --api-key for {self.name}")
+        super().__init__(base_url=self.endpoint, api_key=key, timeout=timeout)
+
+    def _send(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        headers = self._headers()
+        if method == "POST" and self.chat_headers:
+            headers.update(self.chat_headers)
+        with requests.Session() as session:
+            session.trust_env = False  # Do not let .netrc replace the bearer token.
+            response = session.request(method, self.endpoint + path, headers=headers,
+                                       allow_redirects=False, **kwargs)
+        if not 200 <= response.status_code < 300:
+            raise ProviderError(f"{self.name} returned HTTP {response.status_code}")
+        return response
+
+    def _post_chat(self, payload: dict, timeout: int) -> requests.Response:
+        return self._send("POST", "/chat/completions", json=payload, timeout=timeout)
+
+    @staticmethod
+    def _normalize(data: dict, latency_ms: float | None) -> ChatResponse:
+        # A gateway error must never score as a successful abstention.
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ProviderError("Missing chat completion")
+        choice = choices[0]
+        message = choice.get("message")
+        if (data.get("error") is not None or choice.get("error") is not None
+                or choice.get("finish_reason") == "error" or not isinstance(message, dict)):
+            raise ProviderError("Invalid chat completion")
+        text, calls = message.get("content"), message.get("tool_calls")
+        if text is not None and not isinstance(text, str):
+            raise ProviderError("Invalid message content")
+        if calls is not None and not isinstance(calls, list):
+            raise ProviderError("Invalid tool calls")
+        if not (text or "").strip() and not calls:
+            raise ProviderError("Empty chat completion")
+        for call in calls or []:
+            function = call.get("function") if isinstance(call, dict) else None
+            name = function.get("name") if isinstance(function, dict) else None
+            if not isinstance(name, str) or not name.strip():
+                raise ProviderError("Invalid tool call")
+        if data.get("usage") is None:
+            data = {**data, "usage": {}}
+        elif not isinstance(data["usage"], dict):
+            raise ProviderError("Invalid token usage")
+        return OpenAICompatibleProvider._normalize(data, latency_ms)
+
+    @abstractmethod
+    def _supports_tools(self, model: dict) -> bool:
+        """Select catalog entries appropriate for native tool benchmarks."""
+
+    def list_models(self) -> list[str]:
+        """Return the IDs accepted by --model rather than display labels."""
+        try:
+            resp = self._send("GET", "/models", params=self.model_filters, timeout=self.timeout)
+            data = resp.json()
+        except (requests.RequestException, ValueError) as exc:
+            raise ProviderError(f"Could not list {self.name} models") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+            raise ProviderError(f"Invalid {self.name} model list")
+        return [
+            m["id"] for m in data["data"]
+            if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]
+            and m["id"].isprintable() and self.api_key not in m["id"] and self._supports_tools(m)
+        ]
+
+
+class CheaperInferenceProvider(_ToolGateway):
+    name = "cheaper-inference"
+    endpoint = "https://api.cheaperinference.com/v1"
+    key_env = "CHEAPER_INFERENCE_API_KEY"
+    model_filters = {"type": "text", "feature": "tool-use"}
+    chat_headers = {"x-ci-model-lock": "1", "x-ci-techniques": "off"}
+
+    def _supports_tools(self, model: dict) -> bool:
+        endpoints = model.get("supported_endpoints")
+        return isinstance(endpoints, list) and "/v1/chat/completions" in endpoints
+
+
+class FreeAIProvider(_ToolGateway):
+    name = "freeai"
+    endpoint = "https://www.freeai.com/api/v1"
+    key_env = "FREEAI_API_KEY"
+
+    def _supports_tools(self, model: dict) -> bool:
+        return model["id"] in {"auto/coding:free", "auto/chat:free", "auto/reasoning:free"}
 
 
 class LMStudioProvider(OpenAICompatibleProvider):

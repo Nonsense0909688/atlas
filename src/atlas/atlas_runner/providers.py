@@ -13,6 +13,8 @@ KNOWN_PROVIDERS = (
     "anthropic",
     "gemini",
     "openrouter",
+    "cheaper-inference",
+    "freeai",
     "lmstudio",
     "vllm",
     "llama-cpp",
@@ -28,6 +30,8 @@ def _make_openai_compatible(
 ) -> BaseProvider:
     """Create an OpenAI-compatible adapter without importing it for other providers."""
     from atlas.providers.openai_compatible import (
+        CheaperInferenceProvider,
+        FreeAIProvider,
         LlamaCppProvider,
         LMStudioProvider,
         OpenAICompatibleProvider,
@@ -40,6 +44,11 @@ def _make_openai_compatible(
         return OpenAIProvider(api_key=api_key)
     if name == "openrouter":
         return OpenRouterProvider(api_key=api_key)
+    if name in ("cheaper-inference", "freeai"):
+        cls = CheaperInferenceProvider if name == "cheaper-inference" else FreeAIProvider
+        if api_base is not None and api_base.rstrip("/") != cls.endpoint:
+            raise ConfigError(f"{name} uses a fixed endpoint. Remove --api-base.")
+        return cls(api_key=api_key)
     if name == "lmstudio":
         return LMStudioProvider(
             base_url=api_base or "http://localhost:1234/v1"
@@ -78,6 +87,8 @@ def make_provider(
         "openai",
         "openai-compatible",
         "openrouter",
+        "cheaper-inference",
+        "freeai",
         "lmstudio",
         "vllm",
         "llama-cpp",

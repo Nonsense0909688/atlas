@@ -12,6 +12,8 @@ PROVIDER_CHOICES = (
     "anthropic",
     "gemini",
     "openrouter",
+    "cheaper-inference",
+    "freeai",
     "lmstudio",
     "vllm",
     "llama-cpp",
