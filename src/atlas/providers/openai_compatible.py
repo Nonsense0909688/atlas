@@ -148,20 +148,21 @@ class _ToolGateway(OpenAICompatibleProvider):
             raise ConfigError(f"Set {self.key_env} or pass --api-key for {self.name}")
         super().__init__(base_url=self.endpoint, api_key=key, timeout=timeout)
 
+    def _authenticate(self, request: requests.PreparedRequest) -> requests.PreparedRequest:
+        # Explicit auth takes precedence over .netrc while retaining proxy and CA settings.
+        request.headers.update(self._headers())
+        return request
+
     def _send(self, method: str, path: str, **kwargs: Any) -> requests.Response:
-        headers = self._headers()
-        if method == "POST" and self.chat_headers:
-            headers.update(self.chat_headers)
-        with requests.Session() as session:
-            session.trust_env = False  # Do not let .netrc replace the bearer token.
-            response = session.request(method, self.endpoint + path, headers=headers,
-                                       allow_redirects=False, **kwargs)
+        response = requests.request(method, self.endpoint + path, auth=self._authenticate,
+                                    allow_redirects=False, **kwargs)
         if not 200 <= response.status_code < 300:
             raise ProviderError(f"{self.name} returned HTTP {response.status_code}")
         return response
 
     def _post_chat(self, payload: dict, timeout: int) -> requests.Response:
-        return self._send("POST", "/chat/completions", json=payload, timeout=timeout)
+        return self._send("POST", "/chat/completions", headers=self.chat_headers,
+                          json=payload, timeout=timeout)
 
     @staticmethod
     def _normalize(data: dict, latency_ms: float | None) -> ChatResponse:
@@ -180,7 +181,9 @@ class _ToolGateway(OpenAICompatibleProvider):
         if calls is not None and not isinstance(calls, list):
             raise ProviderError("Invalid tool calls")
         if not (text or "").strip() and not calls:
-            raise ProviderError("Empty chat completion")
+            text = message.get("refusal")
+            if not isinstance(text, str) or not text.strip():
+                raise ProviderError("Empty chat completion")
         for call in calls or []:
             function = call.get("function") if isinstance(call, dict) else None
             name = function.get("name") if isinstance(function, dict) else None
@@ -190,7 +193,13 @@ class _ToolGateway(OpenAICompatibleProvider):
             data = {**data, "usage": {}}
         elif not isinstance(data["usage"], dict):
             raise ProviderError("Invalid token usage")
-        return OpenAICompatibleProvider._normalize(data, latency_ms)
+        for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            count = data["usage"].get(field)
+            if count is not None and (type(count) is not int or count < 0):
+                raise ProviderError(f"Invalid token count for {field}")
+        response = OpenAICompatibleProvider._normalize(data, latency_ms)
+        response.text = text or ""
+        return response
 
     @abstractmethod
     def _supports_tools(self, model: dict) -> bool:

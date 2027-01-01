@@ -24,13 +24,21 @@ def gateway(request, monkeypatch):
 
 def test_gateway_tool_call_and_discovery(gateway, monkeypatch, capsys):
     name, _, url, model = gateway
+    # Requests should honor network settings without consulting .netrc.
+    for variable in ("https_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/example/ca.pem")
+    monkeypatch.setattr(requests.sessions, "get_netrc_auth", lambda *a, **kw: pytest.fail("read netrc"))
     messages = [{"role": "user", "content": "Weather in Paris?"}]
     tool = ToolDefinition("weather", "Check weather", {"type": "object"})
     calls = []
 
     def send(session, request, **kwargs):
         calls.append(request.method)
-        assert not session.trust_env and not kwargs["allow_redirects"]
+        assert not kwargs["allow_redirects"]
+        assert kwargs["proxies"]["https"] == "http://proxy.invalid:3128"
+        assert kwargs["verify"] == "/example/ca.pem"
         assert request.headers["Authorization"] == "Bearer dedicated"
         if request.method == "GET":
             assert "x-ci-model-lock" not in request.headers
@@ -116,6 +124,33 @@ def test_gateway_errors_do_not_count_as_abstentions(gateway, monkeypatch):
             provider.chat(ModelConfig(model, name), "hi")
     response._content = b'{"choices":[{"message":{"content":"No tool needed"}}]}'
     assert provider.chat(ModelConfig(model, name), "hi").text == "No tool needed"
+
+
+def test_gateway_preserves_refusal_only_answers(gateway):
+    provider = make_provider(gateway[0])
+    message = {"content": None, "refusal": "I cannot do that."}
+    data = {"choices": [{"message": message}], "usage": None}
+    reply = provider._normalize(data, 5)
+    assert reply.text == message["refusal"]
+    assert not reply.tool_calls and reply.prompt_tokens is None
+    assert message["content"] is None
+    for refusal in ("  ", 1, None):
+        message["refusal"] = refusal
+        with pytest.raises(ProviderError):
+            provider._normalize(data, 5)
+
+
+def test_gateway_validates_usage_before_scoring(gateway):
+    provider = make_provider(gateway[0])
+    data = {"choices": [{"message": {"content": "ok"}}]}
+    for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        for valid in (None, 0, 13):
+            data["usage"] = {field: valid}
+            assert getattr(provider._normalize(data, 5), field) == valid
+        for invalid in ("10", False, 1.5, -1):
+            data["usage"] = {field: invalid}
+            with pytest.raises(ProviderError, match="token"):
+                provider._normalize(data, 5)
 
 
 def test_gateway_keys_do_not_change_default_or_openai(monkeypatch):
