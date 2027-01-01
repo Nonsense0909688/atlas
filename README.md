@@ -43,7 +43,7 @@ structure validity, precision/recall, hallucination rate, safety, and more.
 | 🛡️ **Safety & injection**  | Confirmation, PII, forbidden-tool, and prompt-injection checks as hard pass gates                                                                                                        |
 | 📊 **Reliability stats**   | `pass@k` / `pass^k`, Wilson & bootstrap confidence intervals                                                                                                                             |
 | 🎛️ **Robustness controls** | Tool-count scaling, shuffling, truncation, paraphrasing, param renaming                                                                                                                  |
-| 🔌 **9 providers**         | Ollama, OpenAI, Anthropic, Gemini, OpenRouter, LM Studio, vLLM, llama.cpp, dummy                                                                                                         |
+| 🔌 **11 providers**        | Ollama, OpenAI, Anthropic, Gemini, OpenRouter, Cheaper Inference, FreeAI, LM Studio, vLLM, llama.cpp, dummy                                                                              |
 | 📥 **Importers**           | BFCL, tau-bench, ToolBench, OpenAPI specs, MCP servers                                                                                                                                   |
 | ✅ **CI gates**            | `--fail-under`, baselines, and regression diffs with proper exit codes                                                                                                                   |
 
